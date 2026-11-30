@@ -1,11 +1,11 @@
 # 収集統計
 
-- 告示レコード総数: 896
-- 本文テキスト取得済み: 731 (82%)
-- 本文状態の内訳: {'ok': 505, 'metadata_only': 160, 'short': 205, 'image_pdf': 2, 'truncated': 21, 'no_text_found': 3}
+- 告示レコード総数: 897
+- 本文テキスト取得済み: 731 (81%)
+- 本文状態の内訳: {'ok': 505, 'metadata_only': 160, 'short': 205, 'image_pdf': 2, 'truncated': 21, 'no_text_found': 4}
 - 本文の総文字数: 4,818,044
-- 情報源の内訳: {'fdma': 80, 'amend_ref': 21, 'excel': 311, 'ndl': 516, 'web': 155, 'web_shoene': 14, 'kanpo_archive': 176, 'kanpo': 27}
-- 種別: {'enactment': 774, 'amendment': 122}
+- 情報源の内訳: {'fdma': 80, 'amend_ref': 21, 'excel': 311, 'ndl': 516, 'web': 155, 'web_shoene': 14, 'kanpo_archive': 176, 'kanpo': 28}
+- 種別: {'enactment': 775, 'amendment': 122}
 
 ## 年別件数
 
@@ -66,7 +66,7 @@
 - 2023: 13
 - 2024: 37
 - 2025: 99
-- 2026: 115
+- 2026: 116
 
 ## 本文が取れなかったレコード
 
@@ -235,3 +235,4 @@
 - mlit-2026-1180 令和九年度における公営住宅法第十六条第二項の規定による近傍同種の住宅の家賃及び同 (no_text_found)
 - mlit-2026-1181 改良住宅の家賃の変更に係る率並びに改良住宅の家賃の変更に係る修繕費及び管理事務費 (no_text_found)
 - mlit-2026-117 浄化槽の型式の認定を更新した件 (no_text_found)
+- mlit-2026-259 都市計画に関する件 (no_text_found)
