@@ -26,8 +26,10 @@ import time
 from urllib.request import Request, urlopen
 
 from .common import (ISSUER_KEYS, USER_AGENT, is_excluded, kanji_to_int,
-                     make_id, slice_raw_by_norm, strip_ws_with_map)
-from .source_kanpo import ABBREV, _parse_entry_number, extract_amend_targets
+                     make_id, normalize_vertical_text, slice_raw_by_norm,
+                     strip_ws_with_map)
+from .source_kanpo import (ABBREV, SECTION_BOUNDARY, _parse_entry_numbers,
+                           extract_amend_targets)
 
 ARCHIVE_ORG = "kanpo-downloader"
 SECTIONS = ("h", "g", "t")  # 本紙・号外・特別号外(c=政府調達, m=月次索引は除く)
@@ -135,32 +137,10 @@ def promulgation_offset(text: str, window: int = PROM_WINDOW) -> int | None:
 def parse_toc_number(inner: str, last_issuer):
     """目次の略式番号(国土交通一三一六/同一三三三/総務・国土交通一/
     関東地方整備局二三九〜二四三/法務省告示第八百四十一号)から
-    [(issuer_key, number)] を返す。範囲表記は展開する(上限20件)。
-    末尾の last_issuer も返す。"""
-    inner = inner.strip()
-    if "〜" in inner:
-        head, _, tail = inner.partition("〜")
-        base = parse_toc_number(head, last_issuer)[0]
-        end_num = kanji_to_int(re.sub(r"[^\d〇一二三四五六七八九十百千]", "", tail))
-        if not base or end_num is None:
-            return [], last_issuer
-        key, start_num = base[0]
-        if end_num < start_num or end_num - start_num > 19:
-            return [base[0]], last_issuer
-        return [(key, n) for n in range(start_num, end_num + 1)], last_issuer
-    if "・" in inner and "告示第" not in inner:
-        m = re.match(r"(.+?)([〇一二三四五六七八九]+)$", inner)
-        if m:
-            keys = sorted({ABBREV[p][0] for p in m.group(1).split("・")
-                           if p in ABBREV})
-            num = kanji_to_int(m.group(2))
-            if keys and num is not None:
-                key = keys[0] if len(keys) == 1 else "joint-" + "-".join(keys)
-                return [(key, num)], (key, inner)
-    key, full, num, new_last = _parse_entry_number(inner, last_issuer)
-    if key is None or num is None:
-        return [], last_issuer
-    return [(key, num)], new_last
+    [(issuer_key, number)] を返す。範囲・カンマ表記は展開する(上限20件)。
+    未知の発出者に当たった場合は last_issuer を None にリセットする。"""
+    entries, new_last = _parse_entry_numbers(inner, last_issuer)
+    return [(k, n) for k, _full, n in entries], new_last
 
 
 def parse_toc(issue_pages: list[list[str]], last_issuer=None):
@@ -190,7 +170,7 @@ def parse_toc(issue_pages: list[list[str]], last_issuer=None):
 
 
 def segment_issue(pages: list[str]) -> list[dict]:
-    """ページ文字列の列を、告示ごとのセグメントに切る(見出し検出のみ空白除去、本文は改行保持)。"""
+    """ページ文字列の列を、告示ごとのセグメントに切る(見出し検出のみ空白除去、本文は改行保持・縦書き正規化)。"""
     norm_pages = [re.sub(r"\s+", "", p) for p in pages]
     offsets = []
     pos = 0
@@ -202,7 +182,14 @@ def segment_issue(pages: list[str]) -> list[dict]:
     heads = find_headings(norm_full)
     segs = []
     for i, h in enumerate(heads):
-        end = heads[i + 1]["start"] if i + 1 < len(heads) else len(norm_full)
+        if i + 1 < len(heads):
+            nxt = heads[i + 1]["start"]
+            end = nxt - 1 if nxt > 0 and norm_full[nxt - 1] == "〇" else nxt
+        else:
+            end = len(norm_full)
+        sm = SECTION_BOUNDARY.search(norm_full, h["end"])
+        if sm:
+            end = min(end, sm.start())
         page = 1
         for pi, off in enumerate(offsets):
             if off <= h["start"]:
@@ -210,7 +197,9 @@ def segment_issue(pages: list[str]) -> list[dict]:
         segs.append({
             **h,
             "page": page,
-            "text": slice_raw_by_norm(raw_full, pos_map, len(norm_full), h["start"], end),
+            "text": normalize_vertical_text(
+                slice_raw_by_norm(raw_full, pos_map, len(norm_full), h["start"], end)
+            ),
         })
     return segs
 

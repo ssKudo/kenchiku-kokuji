@@ -10,6 +10,7 @@ import json
 import re
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 USER_AGENT = "kenchiku-kokuji/0.1 (public-source archive; polite crawler)"
@@ -164,14 +165,36 @@ def slice_raw_by_norm(raw: str, pos_map: list[int], norm_len: int,
     return raw[raw_start:raw_end].strip()
 
 
+def normalize_vertical_text(text: str) -> str:
+    """縦書きPDF由来の「1文字1行」テキストを連続テキスト＋句点改行に正規化する。
+
+    非空行が20行以上かつ長さ2文字以下の行が7割以上を占める場合のみ縦書き由来と判定し、
+    それ以外（横書きの段落改行テキストなど）はそのまま返す。
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 20:
+        return text
+    short_lines = sum(1 for line in lines if len(line) <= 2)
+    if short_lines / len(lines) < 0.7:
+        return text
+    joined = "".join(lines)
+    return re.sub(r"。(?![）」「』])", "。\n", joined).strip()
+
+
 def fetch(url: str, timeout: int = 30, retries: int = 2) -> bytes:
-    """礼儀正しい取得: 明示的なUA、リトライは控えめに。"""
+    """礼儀正しい取得: 明示的なUA、リトライは控えめに。HTTP 404 はリトライせず即送出。"""
     last: Exception | None = None
     for attempt in range(retries + 1):
         try:
             req = Request(url, headers={"User-Agent": USER_AGENT})
             with urlopen(req, timeout=timeout) as resp:
                 return resp.read()
+        except HTTPError as e:
+            if e.code == 404:
+                raise
+            last = e
+            if attempt < retries:
+                time.sleep(2 * (attempt + 1))
         except Exception as e:  # noqa: BLE001 - 呼び出し側で status に記録する
             last = e
             if attempt < retries:
