@@ -122,6 +122,161 @@ class TestMerge(unittest.TestCase):
         self.assertEqual([s["type"] for s in rec["sources"]], ["excel", "web"])
         self.assertEqual(len(rec["attachments"]), 2)
 
+    def test_merge_upgrades_kanpo_url_to_official_url(self):
+        kanpo = [{
+            "id": "mlit-2026-1353",
+            "title": "地上部分の層間変形角を百五十分の一以内とすることを要しない建築物を定める件",
+            "date": "2026-11-18",
+            "org": "",
+            "document_url": "https://www.kanpo.go.jp/20261118/20261118h01831/20261118h018310005f.html",
+            "sources": [{"type": "kanpo", "page_url": "https://www.kanpo.go.jp/20261118/20261118.fullcontents.html"}],
+            "attachments": [],
+        }]
+        web = [{
+            "id": "mlit-2026-1353",
+            "title": "地上部分の層間変形角を百五十分の一以内とすることを要しない建築物を定める件",
+            "date": "2026-11-18",
+            "org": "",
+            "document_url": "https://www.mlit.go.jp/common/001999999.pdf",
+            "sources": [{"type": "web", "page_url": "https://www.mlit.go.jp/jutakukentiku/build/jutakukentiku_house_tk_000096.html"}],
+            "attachments": [],
+        }]
+        merged = merge(kanpo, web)
+        self.assertEqual(merged[0]["document_url"], "https://www.mlit.go.jp/common/001999999.pdf")
+        # 逆順でも非官報の公式URLは官報URLで上書きされない
+        merged_rev = merge(web, kanpo)
+        self.assertEqual(merged_rev[0]["document_url"], "https://www.mlit.go.jp/common/001999999.pdf")
+
+
+class TestBuildUpgradeAndRepair(unittest.TestCase):
+    def test_build_upgrades_kanpo_cache_when_official_url_arrives_and_pops_inline(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from kenchiku_kokuji.build import build
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            texts_dir = data_dir / "texts"
+            texts_dir.mkdir()
+            (texts_dir / "mlit-2026-1353.txt").write_text("官報キャッシュ本文", encoding="utf-8")
+            old_rec = {
+                "id": "mlit-2026-1353",
+                "title": "テスト告示",
+                "date": "2026-11-18",
+                "document_url": "https://www.kanpo.go.jp/20261118/test.html",
+                "sources": [{"type": "kanpo", "page_url": "https://www.kanpo.go.jp/20261118/toc.html"}],
+                "attachments": [],
+                "text_file": "texts/mlit-2026-1353.txt",
+                "text_chars": 8,
+                "text_sha256": "oldhash",
+                "text_how": "kanpo_article",
+            }
+            (data_dir / "notices.jsonl").write_text(
+                json.dumps(old_rec, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+            upgraded_input = [{
+                **old_rec,
+                "document_url": "https://www.mlit.go.jp/common/001999999.pdf",
+                "text_inline": "不要なインライン本文",
+            }]
+            with patch("kenchiku_kokuji.build.obtain_text", return_value=("公式PDF全文" * 200, "pdf")), \
+                    patch("kenchiku_kokuji.build.time.sleep"):
+                out = build(upgraded_input, data_dir)
+            self.assertEqual(out[0]["text_how"], "pdf")
+            self.assertEqual(out[0]["text_status"], "ok")
+            self.assertNotIn("text_inline", out[0])
+            self.assertEqual(
+                (texts_dir / "mlit-2026-1353.txt").read_text(encoding="utf-8"),
+                "公式PDF全文" * 200,
+            )
+
+    def test_build_keeps_kanpo_cache_when_upgrade_fetch_fails(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from kenchiku_kokuji.build import build
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            texts_dir = data_dir / "texts"
+            texts_dir.mkdir()
+            (texts_dir / "mlit-2026-1353.txt").write_text("官報キャッシュ本文", encoding="utf-8")
+            old_rec = {
+                "id": "mlit-2026-1353",
+                "title": "テスト告示",
+                "date": "2026-11-18",
+                "document_url": "https://www.kanpo.go.jp/20261118/test.html",
+                "sources": [{"type": "kanpo", "page_url": "https://www.kanpo.go.jp/20261118/toc.html"}],
+                "attachments": [],
+                "text_file": "texts/mlit-2026-1353.txt",
+                "text_chars": 8,
+                "text_sha256": "oldhash",
+                "text_how": "kanpo_article",
+            }
+            (data_dir / "notices.jsonl").write_text(
+                json.dumps(old_rec, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+            upgraded_input = [{
+                **old_rec,
+                "document_url": "https://www.mlit.go.jp/common/001999999.pdf",
+                "text_inline": "残ってはいけない",
+            }]
+            with patch("kenchiku_kokuji.build.obtain_text", return_value=("", "fetch_error:URLError")):
+                out = build(upgraded_input, data_dir)
+            self.assertEqual(out[0]["text_how"], "kanpo_article")
+            self.assertNotIn("text_inline", out[0])
+            self.assertEqual(
+                (texts_dir / "mlit-2026-1353.txt").read_text(encoding="utf-8"),
+                "官報キャッシュ本文",
+            )
+
+    def test_repair_and_prune_merges_missing_number_duplicates(self):
+        from kenchiku_kokuji.build import repair_and_prune
+        from kenchiku_kokuji.common import load_domain
+
+        domain = load_domain()
+        recs = [
+            {
+                "id": "excel-291",
+                "title": "建築基準法施行令第七十六条第二項の規定に基づく基準",
+                "number_raw": "建設省告示第百十号",
+                "issuer": "kensetsu",
+                "year": 1971,
+                "number": None,
+                "date": "1971-01-29",
+                "org": "国土交通省住宅局",
+                "document_url": "https://www.mlit.go.jp/a.pdf",
+                "sources": [{"type": "excel", "page_url": "https://www.mlit.go.jp/notice/"}],
+                "attachments": [],
+                "text_file": "texts/excel-291.txt",
+                "text_chars": 3198,
+                "text_sha256": "aaa",
+                "text_how": "pdf",
+            },
+            {
+                "id": "kensetsu-1971-110",
+                "title": "建築基準法施行令第七十六条第二項の規定に基づく基準",
+                "number_raw": "建設省告示第百十号",
+                "issuer": "kensetsu",
+                "year": 1971,
+                "number": 110,
+                "date": "1971-01-29",
+                "org": "建設省",
+                "document_url": "https://www.mlit.go.jp/a.pdf",
+                "sources": [{"type": "ndl", "page_url": "https://hourei.ndl.go.jp/1"}],
+                "attachments": [],
+                "text_file": "texts/kensetsu-1971-110.txt",
+                "text_chars": 3160,
+                "text_sha256": "bbb",
+                "text_how": "pdf",
+            },
+        ]
+        cleaned = repair_and_prune(recs, domain)
+        self.assertEqual([r["id"] for r in cleaned], ["kensetsu-1971-110"])
+        self.assertEqual(cleaned[0]["number"], 110)
+        self.assertEqual(cleaned[0]["text_file"], "texts/kensetsu-1971-110.txt")
+
 
 if __name__ == "__main__":
     unittest.main()

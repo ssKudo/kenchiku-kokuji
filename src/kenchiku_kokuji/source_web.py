@@ -62,8 +62,8 @@ def parse_shoene_html(html: str, page_url: str = SHOENE_URL) -> list[dict]:
     return records
 
 
-def load_inventory() -> list[dict]:
-    html = fetch(PAGE_URL).decode("utf-8", "ignore")
+def parse_web_html(html: str, page_url: str = PAGE_URL) -> list[dict]:
+    """住宅局「建築基準法等に基づく告示の制定・改正について」ページをパースする。"""
     heads = [(m.start(), m.group(1)) for m in HEADING.finditer(html)]
     records: list[dict] = []
     for i, (pos, heading) in enumerate(heads):
@@ -71,7 +71,7 @@ def load_inventory() -> list[dict]:
         seg = html[pos:end]
         date_iso = parse_era_date(heading)
         entries = list(ENTRY.finditer(seg))
-        links = [(m.start(), urljoin(PAGE_URL, m.group(1)), m.group(2).strip())
+        links = [(m.start(), urljoin(page_url, m.group(1)), m.group(2).strip())
                  for m in LINK.finditer(seg)]
         for j, e in enumerate(entries):
             title = re.sub("<[^>]+>", "", e.group(1)).strip()
@@ -87,14 +87,15 @@ def load_inventory() -> list[dict]:
             if not doc_url and mine:
                 doc_url = mine[0][0]
                 attachments = [a for a in attachments if a["url"] != doc_url]
-            parsed = parse_notice_number(number_raw, date_iso)
+            entry_date = date_iso
+            parsed = parse_notice_number(number_raw, entry_date)
             date_note = ""
-            if (parsed["year"] and date_iso
-                    and int(date_iso[:4]) != parsed["year"]):
+            if (parsed["year"] and entry_date
+                    and int(entry_date[:4]) != parsed["year"]):
                 # 見出しの公布年と告示番号の年が食い違う場合は、番号の年を
                 # 告示の同一性として優先し、日付は未確定として記録する
                 date_note = "heading year != notice year (re-listed?)"
-                date_iso = None
+                entry_date = None
             rid = make_id(parsed["issuer"], parsed["year"], parsed["number"],
                           fallback=f"web-{len(records)}")
             if any(r["id"] == rid for r in records):
@@ -106,14 +107,20 @@ def load_inventory() -> list[dict]:
                 "issuer": parsed["issuer"],
                 "year": parsed["year"],
                 "number": parsed["number"],
-                "date": date_iso,
+                "date": entry_date,
                 "date_note": date_note,
                 "kind": "amendment" if "一部を改正" in title else "enactment",
                 "org": "",
-                "sources": [{"type": "web", "page_url": PAGE_URL}],
+                "sources": [{"type": "web", "page_url": page_url}],
                 "document_url": doc_url,
                 "attachments": attachments,
             })
+    return records
+
+
+def load_inventory() -> list[dict]:
+    html = fetch(PAGE_URL).decode("utf-8", "ignore")
+    records = parse_web_html(html, PAGE_URL)
     seen = {r["id"] for r in records}
     try:
         shoene_html = fetch(SHOENE_URL).decode("utf-8", "ignore")

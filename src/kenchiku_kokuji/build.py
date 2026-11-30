@@ -13,10 +13,15 @@ import time
 from pathlib import Path
 from urllib.parse import urljoin
 
-from .common import fetch, is_excluded, make_id, parse_notice_number
+from .common import (fetch, is_excluded, make_id, normalize_vertical_text,
+                     parse_notice_number)
 from .source_kanpo import extract_amend_targets
 
 DELAY_SEC = 0.3
+
+
+def _is_kanpo_url(url: str) -> bool:
+    return bool(url) and ("kanpo.go.jp" in url or "kanpo-downloader" in url)
 
 
 def _merge_list_field(cur: dict, rec: dict, key: str) -> None:
@@ -42,8 +47,12 @@ def merge(*inventories: list[dict]) -> list[dict]:
             for s in rec["sources"]:
                 if s["type"] not in types:
                     cur["sources"].append(s)
-            if not cur.get("document_url") and rec.get("document_url"):
-                cur["document_url"] = rec["document_url"]
+            new_url = rec.get("document_url")
+            cur_url = cur.get("document_url")
+            if new_url and (
+                not cur_url or (_is_kanpo_url(cur_url) and not _is_kanpo_url(new_url))
+            ):
+                cur["document_url"] = new_url
             if not cur.get("org") and rec.get("org"):
                 cur["org"] = rec["org"]
             if not cur.get("date") and rec.get("date"):
@@ -56,7 +65,10 @@ def merge(*inventories: list[dict]) -> list[dict]:
                 cur["title"] = rec["title"]
             elif cur.get("title", "").startswith("（未取得") and rec.get("title"):
                 cur["title"] = rec["title"]
-            if not cur.get("text_file") and rec.get("text_file"):
+            canonical_tf = f"texts/{cur['id']}.txt"
+            if (not cur.get("text_file") and rec.get("text_file")) or (
+                cur.get("text_file") != canonical_tf and rec.get("text_file") == canonical_tf
+            ):
                 for tk in ("text_file", "text_chars", "text_sha256", "text_how", "text_status"):
                     if tk in rec:
                         cur[tk] = rec[tk]
@@ -68,13 +80,17 @@ def merge(*inventories: list[dict]) -> list[dict]:
 
 
 def repair_and_prune(records: list[dict], domain: dict) -> list[dict]:
-    """欠損year/IDを修復し、非建築ノイズを除外して重複IDを統合する。"""
+    """欠損year/number/IDを修復し、非建築ノイズを除外して重複IDを統合する。"""
     repaired: list[dict] = []
     for rec in records:
         if is_excluded(rec.get("title", ""), domain):
             continue
         r = dict(rec)
-        if (r.get("year") is None or r.get("issuer") == "unknown") and r.get("number_raw"):
+        if (
+            r.get("year") is None
+            or r.get("number") is None
+            or r.get("issuer") == "unknown"
+        ) and r.get("number_raw"):
             p = parse_notice_number(r["number_raw"], r.get("date"))
             if p["year"] is not None and p["number"] is not None and p["issuer"] != "unknown":
                 r["issuer"] = p["issuer"]
@@ -258,7 +274,8 @@ def extract_pdf_text(data: bytes) -> tuple[str, int]:
     import pymupdf
 
     doc = pymupdf.open(stream=data, filetype="pdf")
-    return "\n".join(page.get_text() for page in doc), doc.page_count
+    text = "\n".join(page.get_text() for page in doc)
+    return normalize_vertical_text(text), doc.page_count
 
 
 def _strip_html(html: str) -> str:
@@ -369,9 +386,32 @@ def build(records: list[dict], data_dir: Path, force: bool = False) -> list[dict
                     done[old["id"]] = old
     out = []
     for i, rec in enumerate(records, 1):
+        rec = dict(rec)
+        inline = rec.pop("text_inline", "")
         if rec["id"] in done:
-            # メタデータは最新の情報源で更新し、本文だけをキャッシュから再利用する
+            # メタデータは最新の情報源で更新し、本文だけをキャッシュから再利用する。
+            # ただし官報キャッシュに対して非官報の公式URLが後から現れた場合は昇格取得を試みる。
             old = done[rec["id"]]
+            if (
+                old.get("text_how") in ("kanpo_article", "kanpo_archive")
+                and rec.get("document_url")
+                and not _is_kanpo_url(rec["document_url"])
+            ):
+                text, how = obtain_text(rec)
+                if text.strip():
+                    rel = f"texts/{rec['id']}.txt"
+                    (data_dir / rel).write_text(text, encoding="utf-8")
+                    merged_rec = {
+                        **rec,
+                        "text_file": rel,
+                        "text_chars": len(text),
+                        "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                        "text_how": how,
+                    }
+                    merged_rec["text_status"] = compute_text_status(merged_rec)
+                    out.append(merged_rec)
+                    time.sleep(DELAY_SEC)
+                    continue
             merged_rec = {
                 **rec,
                 "text_file": old["text_file"],
@@ -382,7 +422,6 @@ def build(records: list[dict], data_dir: Path, force: bool = False) -> list[dict
             merged_rec["text_status"] = compute_text_status(merged_rec)
             out.append(merged_rec)
             continue
-        inline = rec.pop("text_inline", "")
         if inline and inline.strip():
             text, how = inline, "kanpo_article"
         elif not rec.get("document_url") and (

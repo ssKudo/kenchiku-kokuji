@@ -125,6 +125,32 @@ class TestFindHeadings(unittest.TestCase):
         self.assertEqual(rec["sources"][0]["type"], "kanpo_archive")
         self.assertIn("\n", rec["text_inline"])
 
+    def test_parse_toc_resets_last_issuer_on_local_bureau(self):
+        toc_text = (
+            "〇都市計画に関する件（国土交通一三三〇）"
+            "〇道路に関する件（関東地方整備局二五七、二五八）"
+            "〇都市計画に関する件（同二五九）"
+            "〇道路に関する件（近畿地方整備局一一六）"
+            "〇浄化槽の型式の認定を更新した件（同一一七）"
+        )
+        toc, last = parse_toc([[toc_text]])
+        self.assertIn(("mlit", 1330), toc)
+        self.assertNotIn(("mlit", 259), toc)
+        self.assertNotIn(("mlit", 117), toc)
+        self.assertIsNone(last)
+
+    def test_segment_normalizes_vertical_text_and_stops_at_section_boundary(self):
+        body = (
+            "〇国土交通省告示第一号"
+            "建築基準法施行令（以下「令」という。）の規定に基づき定める。"
+            "令和八年四月一日国土交通大臣井林辰憲"
+            "\ue88f人事異動内閣国務大臣の件"
+        )
+        segs = segment_issue(["\n".join(body)])
+        self.assertEqual(len(segs), 1)
+        self.assertIn("（以下「令」という。）の規定に基づき定める。\n令和八年", segs[0]["text"])
+        self.assertNotIn("人事異動", segs[0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()
