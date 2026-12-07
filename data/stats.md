@@ -1,11 +1,11 @@
 # 収集統計
 
-- 告示レコード総数: 893
-- 本文テキスト取得済み: 729 (82%)
-- 本文状態の内訳: {'ok': 504, 'metadata_only': 160, 'short': 204, 'image_pdf': 2, 'truncated': 21, 'no_text_found': 2}
-- 本文の総文字数: 4,801,220
-- 情報源の内訳: {'fdma': 80, 'amend_ref': 21, 'excel': 309, 'ndl': 516, 'web': 155, 'web_shoene': 14, 'kanpo_archive': 176, 'kanpo': 26}
-- 種別: {'enactment': 771, 'amendment': 122}
+- 告示レコード総数: 895
+- 本文テキスト取得済み: 731 (82%)
+- 本文状態の内訳: {'ok': 504, 'metadata_only': 160, 'short': 206, 'image_pdf': 2, 'truncated': 21, 'no_text_found': 2}
+- 本文の総文字数: 4,801,728
+- 情報源の内訳: {'fdma': 80, 'amend_ref': 21, 'excel': 309, 'ndl': 516, 'web': 155, 'web_shoene': 14, 'kanpo_archive': 176, 'kanpo': 28}
+- 種別: {'enactment': 773, 'amendment': 122}
 
 ## 年別件数
 
@@ -66,7 +66,7 @@
 - 2023: 13
 - 2024: 37
 - 2025: 99
-- 2026: 114
+- 2026: 116
 
 ## 本文が取れなかったレコード
 
