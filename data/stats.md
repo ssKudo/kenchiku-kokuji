@@ -2,8 +2,8 @@
 
 - 告示レコード総数: 897
 - 本文テキスト取得済み: 733 (82%)
-- 本文状態の内訳: {'ok': 505, 'metadata_only': 160, 'short': 207, 'image_pdf': 2, 'truncated': 21, 'no_text_found': 2}
-- 本文の総文字数: 4,803,882
+- 本文状態の内訳: {'ok': 514, 'metadata_only': 160, 'short': 219, 'image_pdf': 2, 'no_text_found': 2}
+- 本文の総文字数: 4,754,850
 - 情報源の内訳: {'fdma': 80, 'amend_ref': 21, 'excel': 309, 'ndl': 516, 'web': 155, 'web_shoene': 14, 'kanpo_archive': 176, 'kanpo': 30}
 - 種別: {'enactment': 775, 'amendment': 122}
 

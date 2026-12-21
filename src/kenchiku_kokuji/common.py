@@ -181,6 +181,233 @@ def normalize_vertical_text(text: str) -> str:
     return re.sub(r"。(?![）」「』])", "。\n", joined).strip()
 
 
+KANPO_SECTION_TITLES = frozenset({
+    "国会事項", "人事異動", "叙位・叙勲", "叙位", "叙勲",
+    "皇室事項", "官庁報告", "地方自治事項", "公告", "資料",
+})
+
+
+def extract_kanpo_page(page) -> str:
+    """官報PDF 1ページを読み順（段ごと上→下、縦書きは右→左）に復元してテキスト化する。
+
+    官報PDFでは箇条書きや大見出し（「国会事項」「人事異動」「官庁報告」等）が
+    本文とは別の描画ストリームに置かれるため、単純な page.get_text() では本文欠落や
+    大見出しの前後入れ替わりが起きる。本関数は水平の段区切り罫線と各スパンの座標・
+    文字方向を使って本来の読み順を復元し、欄外ヘッダ（令和○年…官報）を除外する。
+    """
+    w, h = page.rect.width, page.rect.height
+    d = page.get_text("dict")
+    v_chars = 0
+    h_chars = 0
+    spans: list[dict] = []
+    for b in d.get("blocks", []):
+        if b.get("type") != 0:
+            continue
+        for ln in b.get("lines", []):
+            dx, dy = ln["dir"]
+            is_vert = abs(dy) > abs(dx)
+            for s in ln.get("spans", []):
+                t = s.get("text", "")
+                if not t.strip():
+                    continue
+                x0, y0, x1, y1 = s["bbox"]
+                if y1 < 60.0:
+                    continue  # 欄外ランニングヘッダ（日付・号数・官報・ページ番号）を除外
+                if is_vert:
+                    v_chars += len(t.strip())
+                else:
+                    h_chars += len(t.strip())
+                spans.append({
+                    "x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                    "xc": (x0 + x1) / 2.0, "yc": (y0 + y1) / 2.0,
+                    "size": float(s.get("size", 0.0)),
+                    "is_vert": is_vert,
+                    "text": t,
+                })
+    if not spans:
+        return ""
+
+    # 横書き優位ページは通常の読み順（上→下、左→右）を保ちつつヘッダ除外・大見出し標識付与
+    if v_chars <= h_chars:
+        out: list[str] = []
+        for b in d.get("blocks", []):
+            if b.get("type") != 0:
+                continue
+            for ln in b.get("lines", []):
+                if ln["bbox"][3] < 60.0:
+                    continue
+                ln_spans = [s for s in ln.get("spans", []) if s.get("text", "").strip()]
+                if not ln_spans:
+                    continue
+                txt = "".join(s["text"] for s in ln_spans).strip()
+                max_sz = max(float(s.get("size", 0.0)) for s in ln_spans)
+                nt = re.sub(r"\s+", "", txt)
+                if nt in KANPO_SECTION_TITLES and max_sz >= 11.0:
+                    out.append(f"〇{nt}")
+                else:
+                    out.append(txt)
+        return "\n".join(out)
+
+    # ページ幅の7.5割以上を占める水平段区切り罫線から大段境界を動的検出
+    # (一部官報PDFは page.rect の幅・高さが転置されているため、実際の描画領域基準で判定する)
+    content_min_x = min(s["x0"] for s in spans)
+    content_max_x = max(s["x1"] for s in spans)
+    content_w = max(content_max_x - content_min_x, 1.0)
+    content_max_y = max(s["y1"] for s in spans)
+
+    all_hrules: list[tuple[float, float, float, float]] = []
+    for dr in page.get_drawings():
+        r = dr["rect"]
+        if r.height < 3.0 and 160.0 < r.y0 < content_max_y - 120.0 and r.width >= 100.0:
+            all_hrules.append((float(r.y0), float(r.x0), float(r.x1), float(r.width)))
+
+    major_ys = [y for y, _x0, _x1, rw in all_hrules if rw >= content_w * 0.75]
+    cuts: list[float] = []
+    for y in sorted(major_ys):
+        if not cuts or y - (cuts[-1] - 2.0) > 20.0:
+            cuts.append(y + 2.0)
+
+    def _band_of(yc: float) -> int:
+        for bi, c in enumerate(cuts):
+            if yc < c:
+                return bi
+        return len(cuts)
+
+    by_band: list[list[dict]] = [[] for _ in range(len(cuts) + 1)]
+    for sp in spans:
+        by_band[_band_of(sp["yc"])].append(sp)
+
+    def _emit_region(region_spans: list[dict]) -> list[str]:
+        if not region_spans:
+            return []
+        v_raw = [s for s in region_spans if s["is_vert"]]
+        h_raw = [s for s in region_spans if not s["is_vert"]]
+        region_v_chars = sum(len(s["text"].strip()) for s in v_raw)
+        region_h_chars = sum(len(s["text"].strip()) for s in h_raw)
+
+        # 領域内が横書き優位なら、全スパンを横書き行（y昇順・x昇順）として復元する
+        if region_h_chars >= region_v_chars:
+            all_h = sorted(region_spans, key=lambda s: (s["yc"], s["x0"]))
+            h_lines: list[dict] = []
+            for sp in all_h:
+                if not h_lines or abs(sp["yc"] - h_lines[-1]["yc"]) > 4.5:
+                    h_lines.append({"yc": sp["yc"], "spans": [sp]})
+                else:
+                    h_lines[-1]["spans"].append(sp)
+            res_h: list[str] = []
+            for ln in h_lines:
+                ln["spans"].sort(key=lambda s: s["x0"])
+                txt = "".join(s["text"] for s in ln["spans"]).strip()
+                max_sz = max(s["size"] for s in ln["spans"])
+                nt = re.sub(r"\s+", "", txt)
+                if nt in KANPO_SECTION_TITLES and max_sz >= 11.0:
+                    txt = f"〇{nt}"
+                res_h.append(txt)
+            return res_h
+
+        v_spans: list[dict] = list(v_raw)
+        h_spans: list[dict] = []
+        for sp in h_raw:
+            # 同一列（xc ± 4.5pt）に縦書きスパンがあり、かつ右隣に連続する横書きスパンが無い
+            # 短いスパンだけを縦中横として縦書き列に合流させる
+            same_y_h = any(
+                other is not sp and abs(other["yc"] - sp["yc"]) <= 4.5 and other["x0"] >= sp["x1"] - 2.0
+                for other in h_raw
+            )
+            on_vert_col = any(abs(vs["xc"] - sp["xc"]) <= 4.5 for vs in v_raw)
+            if (
+                not same_y_h
+                and on_vert_col
+                and (sp["x1"] - sp["x0"] <= 18.0)
+                and len(sp["text"].strip()) <= 4
+            ):
+                v_spans.append(sp)
+            else:
+                h_spans.append(sp)
+
+        items: list[tuple[float, list[str]]] = []
+
+        # 縦書き列を x_center 降順（右→左）にクラスタリング
+        v_spans.sort(key=lambda s: (-s["xc"], s["y0"]))
+        v_cols: list[dict] = []
+        for sp in v_spans:
+            if not v_cols or abs(sp["xc"] - v_cols[-1]["xc"]) > 4.5:
+                v_cols.append({"xc": sp["xc"], "x1": sp["x1"], "spans": [sp]})
+            else:
+                v_cols[-1]["spans"].append(sp)
+                v_cols[-1]["x1"] = max(v_cols[-1]["x1"], sp["x1"])
+        for col in v_cols:
+            col["spans"].sort(key=lambda s: (s["y0"], s["x0"]))
+            txt = "".join(s["text"] for s in col["spans"]).strip()
+            max_sz = max(s["size"] for s in col["spans"])
+            nt = re.sub(r"\s+", "", txt)
+            if nt in KANPO_SECTION_TITLES and max_sz >= 11.0:
+                txt = f"〇{nt}"
+            items.append((col["x1"], [txt]))
+
+        # 同じ段内に横書きブロックが混在する場合は上→下、左→右で結合して右端位置に配置
+        if h_spans:
+            h_spans.sort(key=lambda s: (s["yc"], s["x0"]))
+            h_lines: list[dict] = []
+            for sp in h_spans:
+                if not h_lines or abs(sp["yc"] - h_lines[-1]["yc"]) > 4.5:
+                    h_lines.append({"yc": sp["yc"], "x1": sp["x1"], "spans": [sp]})
+                else:
+                    h_lines[-1]["spans"].append(sp)
+                    h_lines[-1]["x1"] = max(h_lines[-1]["x1"], sp["x1"])
+            block_x1 = max(ln["x1"] for ln in h_lines)
+            block_texts: list[str] = []
+            for ln in h_lines:
+                ln["spans"].sort(key=lambda s: s["x0"])
+                txt = "".join(s["text"] for s in ln["spans"]).strip()
+                max_sz = max(s["size"] for s in ln["spans"])
+                nt = re.sub(r"\s+", "", txt)
+                if nt in KANPO_SECTION_TITLES and max_sz >= 11.0:
+                    txt = f"〇{nt}"
+                block_texts.append(txt)
+            items.append((block_x1, block_texts))
+
+        items.sort(key=lambda it: -it[0])
+        res: list[str] = []
+        for _, lines in items:
+            res.extend(lines)
+        return res
+
+    out_lines: list[str] = []
+    for bi, band in enumerate(by_band):
+        if not band:
+            continue
+        band_top = cuts[bi - 1] if bi > 0 else 60.0
+        band_bottom = cuts[bi] if bi < len(cuts) else content_max_y + 10.0
+        # 2段通し大段の片側だけが部分水平罫線で上下2段に割られているレイアウトに対応
+        partial_rules = [
+            (ry, rx0, rx1, rw)
+            for ry, rx0, rx1, rw in all_hrules
+            if rw >= content_w * 0.45
+            and rw < content_w * 0.75
+            and (band_top + 120.0) < ry < (band_bottom - 120.0)
+        ]
+        if (band_bottom - band_top) > 260.0 and partial_rules:
+            ry, rx0, rx1, _ = max(partial_rules, key=lambda r: r[3])
+            right_spans = [s for s in band if s["xc"] > rx1 + 2.0]
+            mid_upper = [s for s in band if (rx0 - 2.0) <= s["xc"] <= (rx1 + 2.0) and s["yc"] < ry + 2.0]
+            mid_lower = [s for s in band if (rx0 - 2.0) <= s["xc"] <= (rx1 + 2.0) and s["yc"] >= ry + 2.0]
+            left_spans = [s for s in band if s["xc"] < rx0 - 2.0]
+            for region in (right_spans, mid_upper, mid_lower, left_spans):
+                out_lines.extend(_emit_region(region))
+        else:
+            out_lines.extend(_emit_region(band))
+    return "\n".join(out_lines)
+
+
+def extract_kanpo_pages(pdf_bytes: bytes) -> list[str]:
+    """官報PDFバイト列から各ページの読み順復元済みテキスト列を返す。"""
+    import pymupdf
+
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    return [extract_kanpo_page(doc[i]) for i in range(doc.page_count)]
+
+
 def fetch(url: str, timeout: int = 30, retries: int = 2) -> bytes:
     """礼儀正しい取得: 明示的なUA、リトライは控えめに。HTTP 404 はリトライせず即送出。"""
     last: Exception | None = None

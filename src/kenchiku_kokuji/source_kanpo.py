@@ -25,10 +25,10 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urljoin
 
-from .common import (ERA_OFFSET, ISSUER_KEYS, fetch, is_excluded,
-                     kanji_to_int, make_id, normalize_vertical_text,
-                     parse_notice_number, slice_raw_by_norm,
-                     strip_ws_with_map)
+from .common import (ERA_OFFSET, ISSUER_KEYS, extract_kanpo_page, fetch,
+                     is_excluded, kanji_to_int, make_id,
+                     normalize_vertical_text, parse_notice_number,
+                     slice_raw_by_norm, strip_ws_with_map)
 
 BASE = "https://www.kanpo.go.jp"
 FREE_WINDOW_DAYS = 89
@@ -66,7 +66,7 @@ HEADING = re.compile(
 )
 REF_NEXT = set("のにをはがへと、。）」』及等（")
 SECTION_BOUNDARY = re.compile(
-    r"(?:〇|[\ue880-\ue8ff]|官報)(?:国会事項|人事異動|叙位・叙勲|叙位|叙勲|皇室事項|官庁報告|地方自治事項|公告)"
+    r"(?:〇|[\ue880-\ue8ff]|官報)(?:国会事項|人事異動|叙位・叙勲|叙位|叙勲|皇室事項|官庁報告|地方自治事項|公告|資料)"
 )
 AMEND_REF = re.compile(
     r"(明治|大正|昭和|平成|令和)(元|[〇一二三四五六七八九十百千\d]+)年"
@@ -280,8 +280,50 @@ def _slice_notice(pdf_bytes: bytes, issuer_full: str, number: int) -> str:
     import pymupdf
 
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    raw_pages = [doc[i].get_text() for i in range(doc.page_count)]
-    return _slice_notice_from_pages(raw_pages, issuer_full, number)
+    target = f"{issuer_full}告示第{int_to_kanji(number)}号"
+    # まず軽量なプレーンテキストで対象告示の掲載ページを特定し、必要ページのみ精密抽出する
+    start_page = None
+    for i in range(doc.page_count):
+        norm_p = re.sub(r"\s+", "", doc[i].get_text())
+        pos = 0
+        while True:
+            cand = norm_p.find(target, pos)
+            if cand < 0:
+                break
+            after = cand + len(target)
+            if (cand == 0 or norm_p[cand - 1] == "〇") and (
+                after >= len(norm_p) or norm_p[after] not in REF_NEXT
+            ):
+                start_page = i
+                break
+            pos = cand + 1
+        if start_page is not None:
+            break
+
+    if start_page is None:
+        raw_pages = [extract_kanpo_page(doc[i]) for i in range(doc.page_count)]
+        return _slice_notice_from_pages(raw_pages, issuer_full, number)
+
+    # 開始ページから順に精密抽出し、次の告示見出しまたはセクション境界が出たら打ち切る
+    selected: list[str] = []
+    for i in range(start_page, doc.page_count):
+        page_txt = extract_kanpo_page(doc[i])
+        selected.append(page_txt)
+        norm_cur = re.sub(r"\s+", "", "\n".join(selected))
+        t_idx = norm_cur.find(target)
+        if t_idx < 0:
+            continue
+        search_from = t_idx + len(target)
+        if SECTION_BOUNDARY.search(norm_cur, search_from):
+            break
+        if any(
+            m.start() > 0
+            and norm_cur[m.start() - 1] == "〇"
+            and (m.end() >= len(norm_cur) or norm_cur[m.end()] not in REF_NEXT)
+            for m in HEADING.finditer(norm_cur, search_from)
+        ):
+            break
+    return _slice_notice_from_pages(selected, issuer_full, number)
 
 
 def load_inventory(data_dir: Path, domain: dict, known_ids: set,

@@ -25,8 +25,9 @@ import re
 import time
 from urllib.request import Request, urlopen
 
-from .common import (ISSUER_KEYS, USER_AGENT, is_excluded, kanji_to_int,
-                     make_id, normalize_vertical_text, slice_raw_by_norm,
+from .common import (ISSUER_KEYS, USER_AGENT, extract_kanpo_pages,
+                     is_excluded, kanji_to_int, make_id,
+                     normalize_vertical_text, slice_raw_by_norm,
                      strip_ws_with_map)
 from .source_kanpo import (ABBREV, SECTION_BOUNDARY, _parse_entry_numbers,
                            extract_amend_targets)
@@ -269,11 +270,8 @@ def fetch_pdf(repo: str, path: str, retries: int = 2) -> bytes:
 
 
 def pages_of(pdf_bytes: bytes) -> list[str]:
-    """PDFバイト列から改行を保持したページ文字列の列を取り出す。"""
-    import pymupdf
-
-    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    return [doc[i].get_text() for i in range(doc.page_count)]
+    """PDFバイト列から読み順復元済みのページ文字列の列を取り出す。"""
+    return extract_kanpo_pages(pdf_bytes)
 
 
 def scan_issue_pages(pages: list[str], domain: dict, known_ids: set,
